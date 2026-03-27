@@ -132,6 +132,50 @@ def _truncate_tool_result(result: Any) -> str:
     return result_str[:15000] + f"\n... (truncated from {original_len} chars)"
 
 
+def _latest_user_text(messages: List[Dict[str, Any]]) -> str:
+    for msg in reversed(messages):
+        if str(msg.get("role") or "") != "user":
+            continue
+        content = msg.get("content")
+        if isinstance(content, str) and content.strip():
+            return content.strip()
+    return ""
+
+
+def _should_force_web_search(messages: List[Dict[str, Any]], tool_schemas: List[Dict[str, Any]]) -> bool:
+    tool_names = {
+        str(item.get("function", {}).get("name") or "")
+        for item in tool_schemas
+        if isinstance(item, dict)
+    }
+    if "web_search" not in tool_names:
+        return False
+
+    text = _latest_user_text(messages).lower()
+    if not text:
+        return False
+
+    keywords = (
+        "weather", "forecast", "news", "latest", "live update", "today", "tomorrow",
+        "pogoda", "prognoz", "novosti", "svezh", "segod", "zavtra",
+        "погод", "прогноз", "новост", "свеж", "сегодня", "завтра", "сейчас",
+    )
+    return any(keyword in text for keyword in keywords)
+
+
+def _inject_web_search_guidance(messages: List[Dict[str, Any]], tool_schemas: List[Dict[str, Any]]) -> None:
+    if not _should_force_web_search(messages, tool_schemas):
+        return
+    messages.append({
+        "role": "system",
+        "content": (
+            "This user request depends on current external information. "
+            "You must call the web_search tool before answering. "
+            "Do not claim that OpenAI or web search is unavailable unless the web_search tool itself returns that error."
+        ),
+    })
+
+
 def _execute_single_tool(
     tools: ToolRegistry,
     tc: Dict[str, Any],
@@ -628,6 +672,8 @@ def run_llm_loop(
     # Selective tool schemas: core set + meta-tools for discovery.
     tool_schemas = tools.schemas(core_only=True)
     tool_schemas, _enabled_extra_tools = _setup_dynamic_tools(tools, tool_schemas, messages)
+
+    _inject_web_search_guidance(messages, tool_schemas)
 
     # Set budget tracking on tool context for real-time usage events
     tools._ctx.event_queue = event_queue
